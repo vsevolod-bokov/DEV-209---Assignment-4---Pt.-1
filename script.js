@@ -13,19 +13,26 @@ const EMOJIS = [
 ];
 
 // ── Difficulty config ───────────────────────────────────────────────
-// Copies = how many of each emoji appear on the board.
-// More copies → fewer unique emojis → easier to find matches.
+// All difficulties use pairs (copies = 2), meaning each emoji has exactly one match.
 // decoyRatio = fraction of cards that are unique (no match possible).
+// Easy: no decoys, Medium: some decoys, Hard: most decoys.
 const DIFFICULTY = {
-  easy:   { copies: 4, decoyRatio: 0 },
-  medium: { copies: 2, decoyRatio: 0 },
-  hard:   { copies: 2, decoyRatio: 0.25 },
+  easy:   { copies: 2, decoyRatio: 0 },
+  medium: { copies: 2, decoyRatio: 0.20 },
+  hard:   { copies: 2, decoyRatio: 0.40 },
 };
+
+// ── Storage keys ────────────────────────────────────────────────────
+const SESSION_KEY = 'emojiMemoryGameState';
+const ALL_FLIPS_KEY = 'emojiMemoryAllFlips';
+const TAB_COUNT_KEY = 'emojiMemoryTabCount';
+const TAB_ID_KEY = 'emojiMemoryTabId'; // stored in sessionStorage
 
 // ── DOM references ──────────────────────────────────────────────────
 const gridEl        = document.getElementById('grid');
 const scoreEl       = document.getElementById('score');
 const flipsEl       = document.getElementById('flips');
+const allFlipsEl    = document.getElementById('all-flips');
 const timerEl       = document.getElementById('timer');
 const gridSizeSel   = document.getElementById('grid-size');
 const difficultySel = document.getElementById('difficulty');
@@ -54,6 +61,7 @@ let totalPairs  = 0;
 let timerInterval = null;
 let seconds     = 0;
 let gameStarted = false;
+let cardStates  = []; // Track flipped/matched state for each card
 
 // ── Utility functions ───────────────────────────────────────────────
 const shuffle = (array) => {
@@ -71,13 +79,87 @@ const formatTime = (totalSeconds) => {
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 };
 
+// ── Storage functions ───────────────────────────────────────────────
+const saveGameState = () => {
+  const state = {
+    cards,
+    cardStates,
+    score,
+    flipCount,
+    matchedCount,
+    totalPairs,
+    seconds,
+    gameStarted,
+    gridSize: gridSizeSel.value,
+    difficulty: difficultySel.value,
+  };
+  sessionStorage.setItem(SESSION_KEY, JSON.stringify(state));
+};
+
+const loadGameState = () => {
+  const saved = sessionStorage.getItem(SESSION_KEY);
+  return saved ? JSON.parse(saved) : null;
+};
+
+const clearGameState = () => {
+  sessionStorage.removeItem(SESSION_KEY);
+};
+
+const getAllFlips = () => {
+  return parseInt(localStorage.getItem(ALL_FLIPS_KEY) || '0', 10);
+};
+
+const incrementAllFlips = () => {
+  const current = getAllFlips();
+  const newValue = current + 1;
+  localStorage.setItem(ALL_FLIPS_KEY, newValue.toString());
+  allFlipsEl.textContent = newValue;
+};
+
+const updateAllFlipsDisplay = () => {
+  allFlipsEl.textContent = getAllFlips();
+};
+
+// ── Tab tracking (for clearing data when all tabs close) ────────────
+const clearAllData = () => {
+  localStorage.removeItem(ALL_FLIPS_KEY);
+  localStorage.removeItem(TAB_COUNT_KEY);
+  sessionStorage.removeItem(SESSION_KEY);
+};
+
+const registerTab = () => {
+  const existingTabId = sessionStorage.getItem(TAB_ID_KEY);
+  const count = parseInt(localStorage.getItem(TAB_COUNT_KEY) || '0', 10);
+
+  if (existingTabId) {
+    // This is a page refresh - unload event decremented count, so increment back
+    localStorage.setItem(TAB_COUNT_KEY, (count + 1).toString());
+  } else {
+    // This is a new tab
+    if (count === 0) {
+      // First tab after all were closed - clear any stale data
+      clearAllData();
+    }
+    // Generate unique tab ID and increment count
+    sessionStorage.setItem(TAB_ID_KEY, Math.random().toString(36).substring(2));
+    localStorage.setItem(TAB_COUNT_KEY, (count + 1).toString());
+  }
+};
+
+const unregisterTab = () => {
+  const count = parseInt(localStorage.getItem(TAB_COUNT_KEY) || '0', 10);
+  const newCount = Math.max(0, count - 1);
+  localStorage.setItem(TAB_COUNT_KEY, newCount.toString());
+};
+
 // ── Timer ───────────────────────────────────────────────────────────
 const startTimer = () => {
-  if (gameStarted) return;
+  if (timerInterval) return; // Already running
   gameStarted = true;
   timerInterval = setInterval(() => {
     seconds++;
     timerEl.textContent = formatTime(seconds);
+    saveGameState();
   }, 1000);
 };
 
@@ -90,6 +172,7 @@ const stopTimer = () => {
 const buildCardData = (gridSize, difficulty) => {
   const totalCards = gridSize * gridSize;
   const { copies, decoyRatio } = DIFFICULTY[difficulty];
+  const availableEmojis = EMOJIS.length;
 
   // Calculate decoy count (round down to nearest even for clean grid)
   let decoyCount = Math.floor(totalCards * decoyRatio);
@@ -98,8 +181,18 @@ const buildCardData = (gridSize, difficulty) => {
   pairedCount = pairedCount - (pairedCount % copies);
   decoyCount = totalCards - pairedCount;
 
+  let uniquePaired = pairedCount / copies;
+
+  // Ensure we have enough unique emojis: uniquePaired + decoyCount <= availableEmojis
+  // This simplifies to: uniquePaired >= totalCards - availableEmojis (when copies=2)
+  const minUniquePaired = Math.max(0, totalCards - availableEmojis);
+  if (uniquePaired < minUniquePaired) {
+    uniquePaired = minUniquePaired;
+    pairedCount = uniquePaired * copies;
+    decoyCount = totalCards - pairedCount;
+  }
+
   const shuffledEmojis = shuffle(EMOJIS);
-  const uniquePaired = pairedCount / copies;
   const pairedEmojis = shuffledEmojis.slice(0, uniquePaired);
   const decoyEmojis = shuffledEmojis.slice(uniquePaired, uniquePaired + decoyCount);
 
@@ -119,11 +212,18 @@ const getCardSize = (gridSize) => {
 };
 
 // ── Create a card element ───────────────────────────────────────────
-const createCardElement = (emoji, index) => {
+const createCardElement = (emoji, index, state = null) => {
   const card = document.createElement('div');
   card.classList.add('card');
   card.dataset.index = index;
   card.dataset.emoji = emoji;
+
+  // Restore card state if provided
+  if (state === 'matched') {
+    card.classList.add('flipped', 'matched');
+  } else if (state === 'flipped') {
+    card.classList.add('flipped');
+  }
 
   card.innerHTML = `
     <div class="card-inner">
@@ -141,12 +241,21 @@ const handleCardClick = (card) => {
   if (card.classList.contains('flipped')) return;
   if (card.classList.contains('matched')) return;
 
-  startTimer();
+  // Start timer on first interaction
+  if (!gameStarted) {
+    startTimer();
+  }
 
   card.classList.add('flipped');
   playSound('flip-card.mp3');
   flipCount++;
   flipsEl.textContent = flipCount;
+  incrementAllFlips();
+
+  // Update card state tracking
+  const index = parseInt(card.dataset.index, 10);
+  cardStates[index] = 'flipped';
+  saveGameState();
 
   if (!firstCard) {
     firstCard = card;
@@ -176,11 +285,18 @@ const handleMatch = () => {
   secondCard.classList.add('matched');
   playSound('matched.mp3');
 
+  // Update card states to matched
+  const index1 = parseInt(firstCard.dataset.index, 10);
+  const index2 = parseInt(secondCard.dataset.index, 10);
+  cardStates[index1] = 'matched';
+  cardStates[index2] = 'matched';
+
   score++;
   matchedCount++;
   scoreEl.textContent = score;
 
   resetTurn();
+  saveGameState();
 
   if (matchedCount === totalPairs) {
     endGame();
@@ -190,11 +306,22 @@ const handleMatch = () => {
 const handleMismatch = () => {
   playSound('not-matched.mp3');
 
+  const card1 = firstCard;
+  const card2 = secondCard;
+  const index1 = parseInt(card1.dataset.index, 10);
+  const index2 = parseInt(card2.dataset.index, 10);
+
   setTimeout(() => {
-    firstCard.classList.remove('flipped');
-    secondCard.classList.remove('flipped');
+    card1.classList.remove('flipped');
+    card2.classList.remove('flipped');
+
+    // Update card states back to face-down
+    cardStates[index1] = 'facedown';
+    cardStates[index2] = 'facedown';
+
     playSound('flip-card-back.mp3');
     resetTurn();
+    saveGameState();
   }, 500);
 };
 
@@ -211,16 +338,78 @@ const endGame = () => {
   finalTimeEl.textContent = formatTime(seconds);
   finalFlipsEl.textContent = flipCount;
   gameOverEl.classList.remove('hidden');
+  clearGameState(); // Clear saved state when game is complete
+};
+
+// ── Restore game from saved state ───────────────────────────────────
+const restoreGame = (state) => {
+  // Restore settings
+  gridSizeSel.value = state.gridSize;
+  difficultySel.value = state.difficulty;
+
+  // Restore game variables
+  cards = state.cards;
+  cardStates = state.cardStates;
+  score = state.score;
+  flipCount = state.flipCount;
+  matchedCount = state.matchedCount;
+  totalPairs = state.totalPairs;
+  seconds = state.seconds;
+  gameStarted = state.gameStarted;
+  firstCard = null;
+  secondCard = null;
+  lockBoard = false;
+
+  // Update UI counters
+  scoreEl.textContent = score;
+  flipsEl.textContent = flipCount;
+  timerEl.textContent = formatTime(seconds);
+
+  // Configure grid CSS
+  const gridSize = parseInt(state.gridSize, 10);
+  const cardSize = getCardSize(gridSize);
+  gridEl.style.gridTemplateColumns = `repeat(${gridSize}, ${cardSize}px)`;
+  gridEl.style.gridTemplateRows    = `repeat(${gridSize}, ${cardSize}px)`;
+
+  // Render cards with their saved states
+  gridEl.innerHTML = '';
+  cards.forEach((emoji, i) => {
+    const cardEl = createCardElement(emoji, i, cardStates[i]);
+    gridEl.appendChild(cardEl);
+
+    // Restore firstCard reference if this card was flipped (waiting for match)
+    if (cardStates[i] === 'flipped') {
+      firstCard = cardEl;
+    }
+  });
+
+  // Resume timer if game was in progress
+  if (gameStarted && matchedCount < totalPairs) {
+    startTimer();
+  }
 };
 
 // ── Initialize / Reset game ─────────────────────────────────────────
-const initGame = () => {
+const initGame = (forceNew = false) => {
   // Stop any running timer
   stopTimer();
   gameStarted = false;
 
   // Hide game-over overlay
   gameOverEl.classList.add('hidden');
+
+  // Check for saved state (only on initial load, not on reset)
+  if (!forceNew) {
+    const savedState = loadGameState();
+    if (savedState) {
+      restoreGame(savedState);
+      updateAllFlipsDisplay();
+      return;
+    }
+  }
+
+  // Clear any existing saved state when starting fresh
+  clearGameState();
 
   // Reset state
   score = 0;
@@ -246,6 +435,9 @@ const initGame = () => {
   cards = cardData;
   totalPairs = pairedCount / 2;
 
+  // Initialize card states (all face-down)
+  cardStates = new Array(cards.length).fill('facedown');
+
   // Configure grid CSS
   gridEl.style.gridTemplateColumns = `repeat(${gridSize}, ${cardSize}px)`;
   gridEl.style.gridTemplateRows    = `repeat(${gridSize}, ${cardSize}px)`;
@@ -255,13 +447,28 @@ const initGame = () => {
   cardData.forEach((emoji, i) => {
     gridEl.appendChild(createCardElement(emoji, i));
   });
+
+  // Save initial state
+  saveGameState();
 };
 
 // ── Event listeners ─────────────────────────────────────────────────
-resetBtn.addEventListener('click', initGame);
-playAgainBtn.addEventListener('click', initGame);
-gridSizeSel.addEventListener('change', initGame);
-difficultySel.addEventListener('change', initGame);
+resetBtn.addEventListener('click', () => initGame(true));
+playAgainBtn.addEventListener('click', () => initGame(true));
+gridSizeSel.addEventListener('change', () => initGame(true));
+difficultySel.addEventListener('change', () => initGame(true));
+
+// Listen for localStorage changes from other tabs
+window.addEventListener('storage', (e) => {
+  if (e.key === ALL_FLIPS_KEY) {
+    updateAllFlipsDisplay();
+  }
+});
+
+// Unregister tab when page is closed/navigated away
+window.addEventListener('pagehide', unregisterTab);
 
 // ── Start on load ───────────────────────────────────────────────────
+registerTab();
+updateAllFlipsDisplay();
 initGame();

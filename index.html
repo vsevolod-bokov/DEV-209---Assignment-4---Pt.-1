@@ -22,7 +22,7 @@
 
       <div class="control-group">
         <label for="difficulty">Difficulty:</label>
-        <span class="tooltip" data-tip="Easy: 4 copies of each emoji. Medium: standard pairs (2 copies). Hard: standard pairs + 25% decoy cards with no match.">?</span>
+        <span class="tooltip" data-tip="Easy: all emojis have a match. Medium: 20% decoy cards with no match. Hard: 40% decoy cards with no match.">?</span>
         <select id="difficulty">
           <option value="easy">Easy</option>
           <option value="medium">Medium</option>
@@ -35,7 +35,8 @@
 
     <div class="stats">
       <span class="stat">Score: <strong id="score">0</strong></span>
-      <span class="stat">Flips: <strong id="flips">0</strong></span>
+      <span class="stat">Your flips: <strong id="flips">0</strong></span>
+      <span class="stat">All flips: <strong id="all-flips">0</strong></span>
       <span class="stat">Time: <strong id="timer">0:00</strong></span>
     </div>
 
